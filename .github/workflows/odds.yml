@@ -1,0 +1,65 @@
+name: odds-collector
+# 公式の締切前オッズを記録し、データだけを非公開リポジトリ(boat-odds-log)へ保存する。このリポジトリにはデータを置かない。
+on:
+  schedule:            # GitHubの定期実行は遅れたり抜けたりするため、朝を中心に何度も試す(同時に動くのは1つだけ)
+    - cron: '30 21 * * *'   # 06:30 JST
+    - cron: '0 22 * * *'
+    - cron: '30 22 * * *'
+    - cron: '0 23 * * *'
+    - cron: '30 23 * * *'
+    - cron: '0 0 * * *'
+    - cron: '0 1 * * *'
+    - cron: '0 3 * * *'
+    - cron: '0 5 * * *'
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: '記録する分数'
+        default: '330'
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: odds-collector
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: データ保存先(非公開)を取得
+        uses: actions/checkout@v4
+        with:
+          repository: koki19990309-arch/boat-odds-log
+          token: ${{ secrets.ODDS_LOG_TOKEN }}
+          path: data
+      - name: record
+        env:
+          MINUTES: ${{ github.event.inputs.minutes }}
+          ODDS_OUT: ${{ github.workspace }}/data/boatrace_data
+        run: |
+          mkdir -p "$ODDS_OUT"
+          python odds_collector/collector.py --minutes "${MINUTES:-330}"
+      - name: save
+        if: always()
+        working-directory: data
+        run: |
+          git config user.name "odds-logger"
+          git config user.email "odds-logger@users.noreply.github.com"
+          git add boatrace_data
+          git diff --cached --quiet && exit 0
+          git commit -m "odds $(date -u +%Y%m%d-%H%M)"
+          for i in 1 2 3 4 5; do git pull --rebase origin main && git push origin HEAD:main && break; sleep $((i*5)); done
+      - name: next
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          H=$(TZ=Asia/Tokyo date +%H%M)
+          if [ "$H" -ge 0600 ] && [ "$H" -lt 2030 ]; then
+            gh api -X POST repos/${{ github.repository }}/actions/workflows/odds.yml/dispatches -f ref=${{ github.ref_name }} -f 'inputs[minutes]=330'
+          fi
